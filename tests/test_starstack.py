@@ -358,6 +358,20 @@ def test_seestar_pull_syncs_subs_by_night(tmp_path):
     assert sorted(os.path.basename(x) for x in ss.find_sessions(str(root))) == ["M 31", "M 31_mosaic", "NGC 7000"]
 
 
+def test_find_seestar_gives_up_on_a_hung_share(monkeypatch):
+    """A wedged Seestar takes the connection and never answers the share
+    request. The owl says so in seconds instead of hanging the button."""
+    import threading
+    stuck = threading.Event()
+    monkeypatch.setattr(ss, "SEESTAR_SHARE_WAIT", 0.2)
+    monkeypatch.setattr(ss, "_resolve", lambda h: "10.0.1.214")
+    monkeypatch.setattr(ss, "_smb_guest", lambda h, log=None: True)
+    monkeypatch.setattr(ss, "_seestar_myworks", lambda p: stuck.wait(5))
+    mw, why = ss.find_seestar("seestar", log=lambda *a: None)
+    stuck.set()
+    assert mw is None and "never responds" in why and "power-cycle" in why
+
+
 def test_scopepull_archive_layout(tmp_path):
     """A scopepull archive is <root>/<date>/<observation>/. Pointed at the
     root it stacks every observation of every night; each observation is

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import warnings
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 warnings.filterwarnings("ignore")   # astropy is chatty about slightly-off FITS headers
 
@@ -661,6 +661,27 @@ def _seestar_myworks(path: str):
     return None
 
 
+SEESTAR_SHARE_WAIT = 15         # seconds; a healthy share lists in well under one
+HUNG = "hung"
+
+
+def _seestar_myworks_net(path: str, wait: float = None):
+    """_seestar_myworks for a network path, with a deadline. A Seestar whose
+    Samba has wedged takes the TCP connection and the guest login and then
+    never answers the share request; Windows will wait on that for minutes.
+    Look in a daemon thread and give up after `wait` seconds (default
+    SEESTAR_SHARE_WAIT): returns the MyWorks path, None (answered, nothing
+    there), or HUNG."""
+    import threading
+    if wait is None:
+        wait = SEESTAR_SHARE_WAIT
+    out = []
+    t = threading.Thread(target=lambda: out.append(_seestar_myworks(path)), daemon=True)
+    t.start()
+    t.join(wait)
+    return out[0] if out else HUNG
+
+
 def _smb_guest(host: str, log=None) -> bool:
     """Windows won't open a passwordless share without being told to. Make the
     guest session for the scope's IPC$ ourselves (the `net use ... /user:guest`
@@ -699,7 +720,11 @@ def find_seestar(spec=None, log=print):
         if os.path.sep in spec or "/" in spec or (len(spec) == 2 and spec[1] == ":") or spec.startswith("\\\\"):
             if spec.startswith("\\\\"):
                 _smb_guest(spec.strip("\\").split("\\")[0], log)
-            mw = _seestar_myworks(spec)
+                mw = _seestar_myworks_net(spec)
+                if mw == HUNG:
+                    return None, f"{spec} answers but its share never responds ({SEESTAR_SHARE_WAIT}s) -- power-cycle the Seestar"
+            else:
+                mw = _seestar_myworks(spec)
             return (mw, f"at {spec}") if mw else (None, f"no MyWorks folder at {spec}")
         hosts = [spec]                      # hostname or IP
     else:
@@ -718,7 +743,11 @@ def find_seestar(spec=None, log=print):
             tried.append(f"{h}: no such host"); continue
         _smb_guest(ip, log)
         unc = f"\\\\{ip}\\{SEESTAR_SHARE}" if sys.platform.startswith("win") else f"//{ip}/{SEESTAR_SHARE}"
-        mw = _seestar_myworks(unc)
+        mw = _seestar_myworks_net(unc)
+        if mw == HUNG:
+            tried.append(f"{h} ({ip}): answers, but its share never responds "
+                         f"({SEESTAR_SHARE_WAIT}s) -- power-cycle the Seestar")
+            break                           # seestar and seestar.local are the same box
         if mw:
             return mw, f"on Wi-Fi at {h} ({ip})"
         tried.append(f"{h} ({ip}): answers, but no share the owl can read")
